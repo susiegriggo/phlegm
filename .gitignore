@@ -2,5 +2,20 @@ __pycache__/
 *.egg-info/
 build/
 
-# output of the README installation test
+# Output of the README installation example.
 /phlegm_test/
+
+# Local analysis data, supporting files and generated results; obtain inputs from Zenodo.
+/manuscript/
+/phlegm-manuscript-data*/
+/phlegm-manuscript-data*.tar.gz
+/phlegm_manuscript_data*/
+/phlegm_manuscript_data*.tar.gz
+/analysis_downloads/
+/analysis_outputs/
+
+# Analysis environments and notebook caches.
+/.venv-analysis/
+/.ipynb_checkpoints/
+**/.ipynb_checkpoints/
+.pytest_cache/

@@ -8,6 +8,8 @@
   <img src="https://github.com/susiegriggo/phlegm/blob/main/phlegm.png" width="600" title="phlegm logo" alt="phlegm logo">
 </p> 
 
+**Manuscript datasets:** [Sequences, labels and splits](#manuscript-datasets-and-reproducibility) · [Analysis notebooks](notebooks/README.md) · [Dataset DOI](https://doi.org/10.5281/zenodo.24989044)
+
 ## Quick start
 
 ### 1. Install
@@ -315,21 +317,125 @@ All dependencies for the pipeline are installed by `bash install.sh` (see [Quick
 - `numpy` - Numerical computations
 - Standard library: `json`, `pickle`, `glob`, `re`, `tarfile`, `os`, `tempfile`, `shutil`, `collections`
 
-#### For notebooks (predict_phrogs.ipynb):
-- `pandas` - Data manipulation
-- `numpy` - Numerical computations
-- `matplotlib` - Plotting
-- `seaborn` - Statistical plotting
-- `scikit-learn` - Machine learning (TSNE)
-- `umap-learn` - UMAP dimensionality reduction
-- `tqdm` - Progress bars
-- `wesanderson` - Color palettes
-- Standard library: `pickle`, `glob`, `re`, `collections`
+#### For the analysis notebooks:
 
-Install dependencies:
-```bash
-pip install click numpy pandas biopython matplotlib seaborn scikit-learn umap-learn tqdm wesanderson
-```
+See [Running the analysis notebooks](#running-the-analysis-notebooks) below
+for the Python packages and Zenodo data download.
+
+## Manuscript datasets and reproducibility
+
+The seven executed analysis notebooks are in [`notebooks/`](notebooks/README.md).
+Their input datasets and supporting results are available from Zenodo:
+[10.5281/zenodo.24989044](https://doi.org/10.5281/zenodo.24989044).
+Download and set up those inputs using the instructions below. File paths in
+the following tables are relative to the downloaded `manuscript/data/` folder.
+
+| Dataset | Reference | Validation | Labels and split membership | Amino-acid sequences |
+|---|---:|---:|---|---|
+| Curated multiclass benchmark | 313 | 30 | `cohorts/multiclass.csv` | `sequences/multiclass_reference.faa`, `sequences/multiclass_validation.faa` |
+| Deposited-state binary interface benchmark | 343 (156 monomers, 187 dimers) | 20 (12 monomers, 8 dimers) | `cohorts/interface.csv` | `sequences/interface_reference.faa`, `sequences/interface_validation.faa` |
+| Initial PDB-match candidate pools | 558 | 39 | `cohorts/initial_pools.csv` | `sequences/initial_597.faa` |
+
+Use the multiclass benchmark for oligomeric-state comparisons and the binary
+benchmark for monomer/dimer interface-score evaluation. Their eligibility rules
+and labels differ. The `split` column records reference/validation membership;
+the CSV labels and corresponding FASTA headers join on `phrog`.
+
+The five-fold classifier assignments in `results/interface/cv_fold_membership.csv`
+apply specifically to the binary monomer–dimer interface analysis (Figure S2D),
+which uses 343 reference proteins: 156 monomers and 187 homodimers.
+`heldout_fold` identifies each protein's evaluation fold, and the other four
+folds provide its training partition. The 20 binary validation proteins are
+evaluated separately. The separate curated reference set of 313 proteins is
+used for multiclass benchmarking and threshold assessment.
+
+| Files within the downloaded data folder | Contents |
+|---|---|
+| `cohorts/` | Initial and final reference/validation memberships, biological-state labels and curation decisions. |
+| `sequences/` | PHROG representative FASTAs matching the membership tables. |
+| `inputs/benchmark_models.csv.gz` | Individual model scores for the initial 597 benchmark candidates, identified by PHROG, subunit count and model rank; includes ipTM, pTM and mean pLDDT. |
+| `inputs/interface_models.csv.gz` | Five ranked dimer models for each of the 363 binary benchmark proteins, with ipTM, ipSAE, pTM, pDockQ2, pLDDT, PAE and contact measurements. |
+| `inputs/catalogue_models.csv.gz` | Rank-1–3 model scores used for the 22,554-PHROG prediction catalogue. |
+| `inputs/queen_predictions.tsv`, `inputs/seq2symm_march2025_predictions.csv` | Saved comparator predictions used in the manuscript. |
+| `construction/`, `evidence/` | Sequence/quality measurements, original PDB matches and metadata, manual curation and supporting annotations. |
+| `results/` | Evaluation tables, classifier fold assignments, selected model states, counts and figure source tables. |
+| `applications/` | Structural cluster memberships, Foldseek pairwise scores, functional annotations and reassignment inputs. |
+| `homology/` | Saved validation sequence/structure comparisons and their summary tables. |
+
+`phrog` identifies the representative, `rank` is the ColabFold model rank, and
+`subunits` is the modelled chain count. ipTM, pTM, ipSAE and pDockQ2 are on a
+0–1 scale; pLDDT is on a 0–100 scale. In the binary interface table, `PAE` is
+the saved maximum PAE in Angstroms. `__max` columns describe alternative
+within-model chain aggregation; the primary analysis uses mean aggregation.
+Compressed CSV files can be opened directly with pandas or decompressed with gzip.
+For the older `files/` paths, see the [file-location guide](files/README.md).
+
+The main PHLEGM method does not retrain AlphaFold; classical metric-combination
+classifiers are trained only within the reference folds. The reference/validation
+split uses PDB deposition dates relative to the AlphaFold-Multimer v2.3 cutoff
+of 30 September 2021. Each stoichiometry is scored using ColabFold ranks 1–3
+of five generated models. PHLEGM selects the highest mean ipTM across 2–10
+subunits and requires mean ipTM >=0.65 and mean pLDDT >=60 for that selected
+stoichiometry, using the same three models for both means.
+
+### Running the analysis notebooks
+
+Run the following commands from the PHLEGM repository root.
+
+1. Download the data archive from [Zenodo](https://doi.org/10.5281/zenodo.24989044)
+   and save it as `phlegm_manuscript_data_v1.0.0.tar.gz`. Extract only the
+   benchmark inputs into their expected local location:
+
+   ```bash
+   tar -xzf phlegm_manuscript_data_v1.0.0.tar.gz --strip-components=2 \
+     phlegm-manuscript-data/benchmarks/manuscript/data
+   ```
+
+   This creates `manuscript/data/`. The downloaded data folder and generated
+   analysis outputs are ignored by Git. The archive's `supporting_inputs/`
+   folder provides additional source measurements; it is not required to run
+   these notebooks. The prediction catalogue in `data/` is already included
+   with the PHLEGM software.
+
+2. Create an analysis environment and install the packages below. The
+   numerical analyses were executed with Python 3.13.9 and these package versions:
+
+   ```bash
+   python3.13 -m venv .venv-analysis
+   source .venv-analysis/bin/activate
+   python -m pip install \
+     numpy==2.5.3 pandas==2.3.3 scipy==1.18.1 scikit-learn==1.9.1 \
+     matplotlib==3.10.7 seaborn==0.13.2 ipython==9.7.0 nbformat==5.10.4 \
+     openpyxl==3.1.5 networkx==3.7 upsetplot==0.9.0 jupyterlab ipykernel
+   ```
+
+3. Launch [JupyterLab](https://jupyterlab.readthedocs.io/en/stable/getting_started/starting.html), open a notebook in `notebooks/`,
+   and run its cells from top to bottom:
+
+   ```bash
+   jupyter lab
+   ```
+
+The [notebook overview](notebooks/README.md) maps each notebook to its figures
+and tables. Inputs are read from `manuscript/data/`; figures and tables are
+written to `manuscript/generated/` by default. Set `PHLEGM_ANALYSIS_OUTPUT`
+before launching JupyterLab to choose another output directory.
+Notebook 03 calls the included
+[`notebooks/summarize_validation_homology.py`](notebooks/summarize_validation_homology.py)
+helper for its saved sequence/structure comparisons.
+
+These analyses run on CPU using the supplied model scores and comparison data.
+Refitting the t-SNE layouts takes longer than the other analyses and requires
+several hundred MB of RAM. GPU folding, upstream QUEEN/Seq2Symm inference and
+experimental measurements are separate steps.
+
+The precomputed catalogue is described in [`data/`](data/README.md).
+Predicted monomer structures, selected oligomer structures, images and per-model
+JSON quality metrics are archived separately at
+[10.5281/zenodo.24912351](https://doi.org/10.5281/zenodo.24912351).
+Those website JSON metrics are rounded to four decimal places; the benchmark
+data supplies the precision used in the manuscript analyses. Raw PAE/MSA
+prediction archives and model weights are not included in the dataset download.
 
 ## Citation
 

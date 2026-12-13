@@ -8,6 +8,8 @@
   <img src="https://github.com/susiegriggo/phlegm/blob/main/phlegm.png" width="600" title="phlegm logo" alt="phlegm logo">
 </p> 
 
+**Manuscript datasets:** [Sequences, labels and splits](#manuscript-datasets-and-reproducibility) · [Analysis notebooks](notebooks/README.md) · [Dataset DOI](https://doi.org/10.5281/zenodo.24989044)
+
 ## Quick start
 
 ### 1. Install
@@ -40,13 +42,15 @@ Nothing large is downloaded at install time:
 phlegm run -i test_data/phrog_807.faa -o phlegm_test
 ```
 
-This models 2- to 10-mers with 5 models each (the 10-mer is ~2,600 residues), so expect it to take roughly 6–12 hours on a single A40/A100 (mostly the 8- to 10-mers) and to need a GPU with plenty of memory (≥ 40 GB is safest for the largest assemblies). It uses the public ColabFold server for the MSA, so it needs internet access. `phlegm_test/phlegm_predictions.tsv` should report `predicted_subunits` = 6 (`predicted_state` = `5-6-mer`), with a max mean ipTM of around 0.75.
+This models 2- to 10-mers with 5 models each and scores ranks 1–3 (the 10-mer is ~2,600 residues), so expect it to take roughly 6–12 hours on a single A40/A100 (mostly the 8- to 10-mers) and to need a GPU with plenty of memory (≥ 40 GB is safest for the largest assemblies). It uses the public ColabFold server for the MSA, so it needs internet access. `phlegm_test/phlegm_predictions.tsv` should report `predicted_subunits` = 6 (`predicted_state` = `5-6-mer`), with a max mean ipTM of around 0.75.
 
 For a quicker check that everything runs (not a full prediction), limit the stoichiometries and models:
 
 ```bash
-phlegm run -i test_data/phrog_807.faa -o phlegm_test --max-oligomer 6 --num-models 2
+phlegm run -i test_data/phrog_807.faa -o phlegm_test --max-oligomer 6 --num-models 2 --min-structures 2
 ```
+
+This two-model smoke test explicitly permits fewer models than the manuscript protocol; it does not reproduce the top three of five analysis.
 
 ### 2. Look up a phage genome in the precomputed resource (no GPU)
 
@@ -67,11 +71,18 @@ Results are written to `lookup_out/phlegm_lookup.tsv`:
 | `predicted_state` / `predicted_subunits` / `max_mean_iptm` | the PHLEGM prediction for the PHROG representative |
 | `phrog_annotation`, `phrog_category` | PHROG functional annotation |
 | `protein_length_aa`, `representative_length_aa` | lengths of the protein and of the PHROG representative |
-| `identity_to_representative`, `coverage_of_protein` | local alignment identity (%) and the percentage of the protein covered (needs sequences: GenBank input or `--proteins`) |
+| `identity_to_representative` | local alignment identity (%) over residue pairs, excluding gaps and pairs containing `X` (needs sequences: GenBank input or `--proteins`) |
+| `coverage_of_protein`, `coverage_of_representative` | local alignment span as a percentage of each sequence's full length; both are needed to recognise fragments or partial matches |
 | `structure_url` | the PHLEGM structure of the representative: the predicted oligomer, or the monomer for monomer calls |
-| `note` | why a protein has no prediction, or a warning if it is only distantly related to the representative |
+| `note` | why a protein has no prediction, why a sequence comparison is unavailable, or reasons to review the representative match |
 
-A protein inherits the prediction made for its PHROG's representative, so the call is most reliable when the protein is similar to the representative. PHROGs assigned by structure (phold) can be remote homologs with low sequence identity, so treat those calls with more caution, or fold the protein itself with `phlegm run`. Proteins not in the resource can be predicted directly:
+A protein inherits the prediction made for its PHROG's representative. `max_mean_iptm` describes the representative's predicted assembly; identity and coverage describe the sequence correspondence between your protein and that representative. Lookup does not fit your protein into the assembly, calculate interface-residue conservation, or re-evaluate the original PHROG assignment. Its sequence measures are not a calibrated confidence score for transferring oligomeric state.
+
+For example, a 60-residue fragment can have 100% identity and 100% protein coverage against part of a 300-residue representative, while covering only 20% of the representative. Check coverage of **both** sequences together with identity. Coverage uses the local alignment span, which can include internal insertions. Identity and coverage are calculated with Smith-Waterman using BLOSUM62, gap opening -11 and gap extension -1. Masked residues (`X`) are excluded from identity, and the `note` column reports when they affect the comparison or when a comparison cannot be made.
+
+The existing review checks of identity <30% or protein coverage <50% are retained, and representative coverage <50% is also flagged. These are heuristic prompts for inspection, not validated cutoffs for PHROG assignment or oligomeric-state transfer. A missing warning does not establish that an assembly is appropriate for your protein. PHROGs assigned by structure (phold) can be remote homologs with low sequence identity. For a borderline PHROG assignment, also inspect the original annotation evidence; if necessary, fold your protein itself with `phlegm run`.
+
+The transferred state, ipTM and `status=predicted` are retained when a sequence match needs review. `to_fold.faa` contains proteins without a resource prediction, so add any matched proteins you choose to model separately. Proteins not in the resource can be predicted directly:
 
 ```bash
 phlegm run -i lookup_out/to_fold.faa -o phlegm_out
@@ -83,7 +94,13 @@ phlegm run -i lookup_out/to_fold.faa -o phlegm_out
 phlegm run -i proteins.fasta -o phlegm_out
 ```
 
-This runs the whole pipeline for every sequence in the FASTA file. It builds one MSA per protein and reuses it for each stoichiometry, predicts the 2-mer to 10-mer complexes with AlphaFold-Multimer, and calls the oligomeric state from the mean ipTM. By default MSAs come from the public ColabFold MMseqs2 server, so no database is needed. This suits a few to tens of proteins on a single GPU machine.
+This runs the whole pipeline for every sequence in the FASTA file. It builds one MSA per protein and reuses it for each stoichiometry, predicts the 2-mer to 10-mer complexes with AlphaFold-Multimer, and calls the oligomeric state from the mean ipTM of ColabFold ranks 1–3 at each stoichiometry. By default MSAs come from the public ColabFold MMseqs2 server, so no database is needed. This suits a few to tens of proteins on a single GPU machine.
+
+Five models are generated by default, but only **ranks 1, 2 and 3** contribute to prediction scores, matching the precomputed PHROG catalogue. Ranks refer to ColabFold's output ranking, not the AlphaFold parameter-set numbers. Generating only three models is a different procedure from ranking five and retaining the top three.
+
+PHLEGM selects the stoichiometry with the highest mean ipTM, then requires **mean ipTM ≥0.65 and mean pLDDT ≥60** for that selected stoichiometry. Both means use the same three models. If the selected assembly fails either criterion, the output retains the legacy `Monomer` / `1` label; this means **no confident multimer prediction**, not experimental evidence of a biological monomer. It does not fall back to a different stoichiometry with higher pLDDT. Exact ipTM ties select the smaller subunit count, as in the catalogue.
+
+All three ranked score JSONs must contain valid ipTM and residue pLDDT values. A stoichiometry with missing or invalid ranks is omitted and reported in the log; ranks 4–5 cannot replace a missing rank. The prediction is marked incomplete if any requested stoichiometry cannot be scored, and fails if none can be scored. `--min-structures 1` or `2` explicitly permits a nonstandard analysis with fewer consecutive ranks starting at 1, still capped at rank 3. All available ranks 1–3 are averaged when complete. The default remains three, and `--num-models` remains five.
 
 Results are written to `phlegm_out/phlegm_predictions.tsv`:
 
@@ -91,9 +108,11 @@ Results are written to `phlegm_out/phlegm_predictions.tsv`:
 |---|---|
 | `protein_id` | first word of the FASTA header (file-name safe) |
 | `predicted_subunits` / `predicted_state` | predicted number of subunits and binned state (Monomer, 2-mer, 3-mer, 4-mer, 5-6-mer, 7+-mer) |
-| `max_mean_iptm` | highest mean ipTM across stoichiometries |
+| `max_mean_iptm` | highest mean ipTM across stoichiometries, averaging ranks 1–3 |
 | `top_multimer_subunits` | stoichiometry with the highest mean ipTM (before applying the threshold) |
-| `mean_iptm_<n>mer` | mean ipTM across models for each stoichiometry |
+| `mean_iptm_<n>mer` | mean ipTM of ranks 1–3 for each stoichiometry |
+| `top_multimer_mean_plddt` | mean pLDDT of the same models at the highest-ipTM stoichiometry, before confidence filtering |
+| `confidence_passed` / `confidence_reason` | whether the selected assembly passes both confidence criteria, and why it fails |
 | `status` | `ok`, `incomplete`, `not folded`, or the reason a protein failed |
 
 ### 4. Running the steps separately (HPC)
@@ -137,12 +156,13 @@ For more than a few dozen proteins, use a local database instead of the public s
 | `--msa-dir DIR` | msa, run | use precomputed monomer MSAs named `<id>.a3m` |
 | `--threads N` | msa, run | threads for `colabfold_search` |
 | `--min-oligomer` / `--max-oligomer` | fold, predict, run | stoichiometries to model (default 2–10) |
-| `--num-models` / `--num-recycle` | fold, run | AlphaFold-Multimer settings (default 5 models, 3 recycles, as in the manuscript) |
+| `--num-models` / `--num-recycle` | fold, run | AlphaFold-Multimer generation settings (default 5 models, 3 recycles); prediction averages ranks 1–3 |
 | `--colabfold-args "..."` | fold, run | extra arguments for `colabfold_batch` |
 | `--shard I/N` | fold | process one shard of the proteins (job arrays) |
 | `--weights-dir DIR` | fold, run, download-weights | AlphaFold weights location (default: ColabFold's cache, or `$PHLEGM_WEIGHTS_DIR`) |
 | `--keep-going` | fold, run | continue with other proteins if one fails |
-| `-t/--threshold` | predict, run | mean ipTM threshold for calling a multimer (default 0.65) |
+| `-t/--threshold` | predict, run | mean ipTM threshold for calling a multimer (default 0.65); selected mean pLDDT must also be ≥60 |
+| `-m/--min-structures` | predict, run | required consecutive ranks starting at 1 (default 3); 1 or 2 permits a nonstandard partial-model analysis, always capped at rank 3 |
 | `--extended-metrics` | predict, run | also compute pDockQ2, interface contacts and PAE with `extract_metrics.py` |
 | `--dry-run` | msa, fold, run | print commands without running them |
 | `--proteins FASTA` / `--resource TABLE` | lookup | protein sequences for table input (GenBank input already has them); an alternative per-PHROG table |
@@ -151,7 +171,7 @@ Output layout:
 ```
 phlegm_out/
 ├── phlegm_predictions.tsv     # one row per protein
-├── phlegm_predictions.pkl     # full per-protein results (all ipTM scores)
+├── phlegm_predictions.pkl     # full per-protein results (scores used, pLDDT means, ranks and exclusions)
 ├── input/                     # validated sequences used by every step
 ├── logs/                      # one log per command (and per fold shard)
 ├── msas/<id>.a3m              # monomer MSA (generated once per protein)
@@ -254,8 +274,8 @@ The workflow consists of four main steps:
    **Option A: Fast prediction with `predict_oligomeric_state.py`**
    
    Use this when you need quick oligomeric state predictions:
-   - Extracts ipTM scores only
-   - Applies the validated 0.65 threshold
+   - Reads ipTM and residue pLDDT from score JSONs for ranks 1–3
+   - Applies mean ipTM ≥0.65 and selected mean pLDDT ≥60, matching the catalogue
    - Provides simple binned classifications (Monomer, 2-mer, 3-mer, 4-mer, 5-6-mer, 7+-mer)
    - Ideal for high-throughput screening or automated pipelines
    
@@ -280,6 +300,14 @@ The workflow consists of four main steps:
    python extract_metrics.py -i alphafold_all_outputs -o metrics_output
    ```
 
+### Checking prediction behaviour (no GPU)
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+The tests cover ranked-model selection, confidence thresholds, incomplete outputs and both prediction entry points. Archived PHROG 807 and low-pLDDT catalogue examples are included as small score fixtures; no modelling or downloads are needed.
+
 ### Dependencies
 
 All dependencies for the pipeline are installed by `bash install.sh` (see [Quick start](#quick-start)). The scripts require the following Python packages:
@@ -296,21 +324,125 @@ All dependencies for the pipeline are installed by `bash install.sh` (see [Quick
 - `numpy` - Numerical computations
 - Standard library: `json`, `pickle`, `glob`, `re`, `tarfile`, `os`, `tempfile`, `shutil`, `collections`
 
-#### For notebooks (predict_phrogs.ipynb):
-- `pandas` - Data manipulation
-- `numpy` - Numerical computations
-- `matplotlib` - Plotting
-- `seaborn` - Statistical plotting
-- `scikit-learn` - Machine learning (TSNE)
-- `umap-learn` - UMAP dimensionality reduction
-- `tqdm` - Progress bars
-- `wesanderson` - Color palettes
-- Standard library: `pickle`, `glob`, `re`, `collections`
+#### For the analysis notebooks:
 
-Install dependencies:
-```bash
-pip install click numpy pandas biopython matplotlib seaborn scikit-learn umap-learn tqdm wesanderson
-```
+See [Running the analysis notebooks](#running-the-analysis-notebooks) below
+for the Python packages and Zenodo data download.
+
+## Manuscript datasets and reproducibility
+
+The seven executed analysis notebooks are in [`notebooks/`](notebooks/README.md).
+Their input datasets and supporting results are available from Zenodo:
+[10.5281/zenodo.24989044](https://doi.org/10.5281/zenodo.24989044).
+Download and set up those inputs using the instructions below. File paths in
+the following tables are relative to the downloaded `manuscript/data/` folder.
+
+| Dataset | Reference | Validation | Labels and split membership | Amino-acid sequences |
+|---|---:|---:|---|---|
+| Curated multiclass benchmark | 313 | 30 | `cohorts/multiclass.csv` | `sequences/multiclass_reference.faa`, `sequences/multiclass_validation.faa` |
+| Deposited-state binary interface benchmark | 343 (156 monomers, 187 dimers) | 20 (12 monomers, 8 dimers) | `cohorts/interface.csv` | `sequences/interface_reference.faa`, `sequences/interface_validation.faa` |
+| Initial PDB-match candidate pools | 558 | 39 | `cohorts/initial_pools.csv` | `sequences/initial_597.faa` |
+
+Use the multiclass benchmark for oligomeric-state comparisons and the binary
+benchmark for monomer/dimer interface-score evaluation. Their eligibility rules
+and labels differ. The `split` column records reference/validation membership;
+the CSV labels and corresponding FASTA headers join on `phrog`.
+
+The five-fold classifier assignments in `results/interface/cv_fold_membership.csv`
+apply specifically to the binary monomer–dimer interface analysis (Figure S2D),
+which uses 343 reference proteins: 156 monomers and 187 homodimers.
+`heldout_fold` identifies each protein's evaluation fold, and the other four
+folds provide its training partition. The 20 binary validation proteins are
+evaluated separately. The separate curated reference set of 313 proteins is
+used for multiclass benchmarking and threshold assessment.
+
+| Files within the downloaded data folder | Contents |
+|---|---|
+| `cohorts/` | Initial and final reference/validation memberships, biological-state labels and curation decisions. |
+| `sequences/` | PHROG representative FASTAs matching the membership tables. |
+| `inputs/benchmark_models.csv.gz` | Individual model scores for the initial 597 benchmark candidates, identified by PHROG, subunit count and model rank; includes ipTM, pTM and mean pLDDT. |
+| `inputs/interface_models.csv.gz` | Five ranked dimer models for each of the 363 binary benchmark proteins, with ipTM, ipSAE, pTM, pDockQ2, pLDDT, PAE and contact measurements. |
+| `inputs/catalogue_models.csv.gz` | Rank-1–3 model scores used for the 22,554-PHROG prediction catalogue. |
+| `inputs/queen_predictions.tsv`, `inputs/seq2symm_march2025_predictions.csv` | Saved comparator predictions used in the manuscript. |
+| `construction/`, `evidence/` | Sequence/quality measurements, original PDB matches and metadata, manual curation and supporting annotations. |
+| `results/` | Evaluation tables, classifier fold assignments, selected model states, counts and figure source tables. |
+| `applications/` | Structural cluster memberships, Foldseek pairwise scores, functional annotations and reassignment inputs. |
+| `homology/` | Saved validation sequence/structure comparisons and their summary tables. |
+
+`phrog` identifies the representative, `rank` is the ColabFold model rank, and
+`subunits` is the modelled chain count. ipTM, pTM, ipSAE and pDockQ2 are on a
+0–1 scale; pLDDT is on a 0–100 scale. In the binary interface table, `PAE` is
+the saved maximum PAE in Angstroms. `__max` columns describe alternative
+within-model chain aggregation; the primary analysis uses mean aggregation.
+Compressed CSV files can be opened directly with pandas or decompressed with gzip.
+For the older `files/` paths, see the [file-location guide](files/README.md).
+
+The main PHLEGM method does not retrain AlphaFold; classical metric-combination
+classifiers are trained only within the reference folds. The reference/validation
+split uses PDB deposition dates relative to the AlphaFold-Multimer v2.3 cutoff
+of 30 September 2021. Each stoichiometry is scored using ColabFold ranks 1–3
+of five generated models. PHLEGM selects the highest mean ipTM across 2–10
+subunits and requires mean ipTM >=0.65 and mean pLDDT >=60 for that selected
+stoichiometry, using the same three models for both means.
+
+### Running the analysis notebooks
+
+Run the following commands from the PHLEGM repository root.
+
+1. Download the data archive from [Zenodo](https://doi.org/10.5281/zenodo.24989044)
+   and save it as `phlegm_manuscript_data_v1.0.0.tar.gz`. Extract only the
+   benchmark inputs into their expected local location:
+
+   ```bash
+   tar -xzf phlegm_manuscript_data_v1.0.0.tar.gz --strip-components=2 \
+     phlegm-manuscript-data/benchmarks/manuscript/data
+   ```
+
+   This creates `manuscript/data/`. The downloaded data folder and generated
+   analysis outputs are ignored by Git. The archive's `supporting_inputs/`
+   folder provides additional source measurements; it is not required to run
+   these notebooks. The prediction catalogue in `data/` is already included
+   with the PHLEGM software.
+
+2. Create an analysis environment and install the packages below. The
+   numerical analyses were executed with Python 3.13.9 and these package versions:
+
+   ```bash
+   python3.13 -m venv .venv-analysis
+   source .venv-analysis/bin/activate
+   python -m pip install \
+     numpy==2.5.3 pandas==2.3.3 scipy==1.18.1 scikit-learn==1.9.1 \
+     matplotlib==3.10.7 seaborn==0.13.2 ipython==9.7.0 nbformat==5.10.4 \
+     openpyxl==3.1.5 networkx==3.7 upsetplot==0.9.0 jupyterlab ipykernel
+   ```
+
+3. Launch [JupyterLab](https://jupyterlab.readthedocs.io/en/stable/getting_started/starting.html), open a notebook in `notebooks/`,
+   and run its cells from top to bottom:
+
+   ```bash
+   jupyter lab
+   ```
+
+The [notebook overview](notebooks/README.md) maps each notebook to its figures
+and tables. Inputs are read from `manuscript/data/`; figures and tables are
+written to `manuscript/generated/` by default. Set `PHLEGM_ANALYSIS_OUTPUT`
+before launching JupyterLab to choose another output directory.
+Notebook 03 calls the included
+[`notebooks/summarize_validation_homology.py`](notebooks/summarize_validation_homology.py)
+helper for its saved sequence/structure comparisons.
+
+These analyses run on CPU using the supplied model scores and comparison data.
+Refitting the t-SNE layouts takes longer than the other analyses and requires
+several hundred MB of RAM. GPU folding, upstream QUEEN/Seq2Symm inference and
+experimental measurements are separate steps.
+
+The precomputed catalogue is described in [`data/`](data/README.md).
+Predicted monomer structures, selected oligomer structures, images and per-model
+JSON quality metrics are archived separately at
+[10.5281/zenodo.24912351](https://doi.org/10.5281/zenodo.24912351).
+Those website JSON metrics are rounded to four decimal places; the benchmark
+data supplies the precision used in the manuscript analyses. Raw PAE/MSA
+prediction archives and model weights are not included in the dataset download.
 
 ## Citation
 

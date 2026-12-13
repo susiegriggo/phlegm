@@ -25,6 +25,7 @@ OUTPUT_COLUMNS = [
     "protein_id", "phrog", "status", "predicted_state", "predicted_subunits", "max_mean_iptm",
     "phrog_annotation", "phrog_category", "protein_length_aa", "representative_length_aa",
     "identity_to_representative", "coverage_of_protein", "structure_url", "note",
+    "coverage_of_representative",
 ]
 
 
@@ -184,14 +185,26 @@ def make_aligner():
 _NONSTANDARD = re.compile(r"[^ARNDCQEGHILKMFPSTWYVBZX]")
 
 
-def identity_and_coverage(aligner, query, target):
-    """Percent identity over aligned columns (ignoring masked 'X' residues), and the percent
-    of the query covered by the local alignment."""
-    query, target = _NONSTANDARD.sub("X", query), _NONSTANDARD.sub("X", target)
-    aln = aligner.align(query, target)[0]
+def compare_sequences(aligner, query, target):
+    """Local identity excluding gaps/X, alignment-span coverage of both sequences,
+    and the residue-pair counts needed to interpret a partial or masked alignment.
+
+    These are sequence correspondence measures, not a calibrated probability of
+    oligomeric-state transfer or a structural fit score.
+    """
+    query, target = _NONSTANDARD.sub("X", query.upper()), _NONSTANDARD.sub("X", target.upper())
+    result = dict(identity=None, query_coverage=0.0, representative_coverage=0.0,
+                  aligned_residue_pairs=0, identity_compared_positions=0,
+                  status="no_positive_alignment")
+    if not query or not target:
+        return result
+    # A positive-scoring local alignment need not exist, e.g. for all-X sequences.
+    aln = next(iter(aligner.align(query, target)), None)
+    if aln is None:
+        return result
     blocks_q, blocks_t = aln.aligned
     if len(blocks_q) == 0:
-        return 0.0, 0.0
+        return result
     compared = identical = 0
     for (qs, qe), (ts, te) in zip(blocks_q, blocks_t):
         for a, b in zip(query[qs:qe], target[ts:te]):
@@ -199,9 +212,21 @@ def identity_and_coverage(aligner, query, target):
                 continue
             compared += 1
             identical += a == b
-    covered = blocks_q[-1][1] - blocks_q[0][0]
-    identity = 100.0 * identical / compared if compared else 0.0
-    return identity, 100.0 * covered / len(query)
+    pairs = sum(int(qe - qs) for qs, qe in blocks_q)
+    result.update(
+        identity=100.0 * identical / compared if compared else None,
+        query_coverage=100.0 * (blocks_q[-1][1] - blocks_q[0][0]) / len(query),
+        representative_coverage=100.0 * (blocks_t[-1][1] - blocks_t[0][0]) / len(target),
+        aligned_residue_pairs=pairs, identity_compared_positions=compared,
+        status="available" if compared else "no_unmasked_positions",
+    )
+    return result
+
+
+def identity_and_coverage(aligner, query, target):
+    """Compatibility wrapper returning the original identity/query-span coverage pair."""
+    result = compare_sequences(aligner, query, target)
+    return result["identity"] or 0.0, result["query_coverage"]
 
 
 def structure_url(phrog, oligomer):
@@ -271,14 +296,39 @@ def run_lookup(annotations, outdir, proteins_fasta=None, resource_path=DEFAULT_R
                 structure_url=structure_url(phrog, oligomer=state not in ("", "Monomer")),
             )
             rep = (hit.get("representative_sequence") or "").upper()
-            if aligner and seq and rep:
-                ident, cov = identity_and_coverage(aligner, seq, rep)
-                row.update(identity_to_representative=f"{ident:.1f}",
-                           coverage_of_protein=f"{cov:.1f}")
-                if ident < 30 or cov < 50:
-                    row["note"] = ("low sequence similarity to the PHROG representative (PHROGs "
-                                   "assigned by structure can be remote homologs); the prediction "
-                                   "is less certain, consider 'phlegm run'")
+            if not seq:
+                row["note"] = ("representative sequence match not assessed: provide protein "
+                               "sequences in GenBank input or with --proteins")
+            elif not rep:
+                row["note"] = "representative sequence match not assessed: resource has no representative sequence"
+            elif aligner is None:
+                row["note"] = "representative sequence match not assessed: install Biopython"
+            else:
+                comparison = compare_sequences(aligner, seq, rep)
+                ident = comparison["identity"]
+                cov, rep_cov = comparison["query_coverage"], comparison["representative_coverage"]
+                row.update(identity_to_representative=f"{ident:.1f}" if ident is not None else "",
+                           coverage_of_protein=f"{cov:.1f}", coverage_of_representative=f"{rep_cov:.1f}")
+                notes = []
+                if ident is None:
+                    notes.append("representative sequence match not assessed: no positive-scoring "
+                                 "local alignment or no unmasked aligned positions; consider 'phlegm run'")
+                else:
+                    reasons = []
+                    if ident < 30:
+                        reasons.append("identity <30%")
+                    if cov < 50:
+                        reasons.append("protein coverage <50%")
+                    if rep_cov < 50:
+                        reasons.append("representative coverage <50%")
+                    if reasons:
+                        notes.append("review transfer from the PHROG representative (" + "; ".join(reasons)
+                                     + "); these are heuristic sequence checks, not a structural fit "
+                                     "score; consider 'phlegm run'")
+                masked = comparison["aligned_residue_pairs"] - comparison["identity_compared_positions"]
+                if masked:
+                    notes.append(f"identity excludes {masked} aligned residue pair(s) containing X")
+                row["note"] = "; ".join(notes)
         results.append(row)
 
     out_tsv = outdir / "phlegm_lookup.tsv"
@@ -314,6 +364,15 @@ def run_lookup(annotations, outdir, proteins_fasta=None, resource_path=DEFAULT_R
              sum(r["status"] == "not_in_resource" for r in results),
              sum(r["status"] == "no_phrog" for r in results))
     log.info("Results written to %s", out_tsv)
+    n_review = sum("review transfer" in r["note"] for r in results)
+    n_unassessed = sum(r["status"] == "predicted" and not r["identity_to_representative"]
+                       for r in results)
+    if n_review:
+        log.warning("%d resource match(es) trigger heuristic sequence review checks; inspect "
+                    "the note column", n_review)
+    if n_unassessed:
+        log.info("%d resource match(es) have no interpretable representative sequence comparison; "
+                 "see the note column", n_unassessed)
     if to_fold:
         hint = f"phlegm run -i {outdir / 'to_fold.faa'} -o <outdir>" if proteins else \
             "phlegm run -i <their sequences>.faa -o <outdir>"

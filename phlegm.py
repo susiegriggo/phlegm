@@ -37,7 +37,7 @@ from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
-from predict_oligomeric_state import predict_from_directory  # noqa: E402
+from predict_oligomeric_state import predict_from_directory, validate_prediction_options  # noqa: E402
 import phlegm_lookup  # noqa: E402
 
 __version__ = "1.1.0"
@@ -422,11 +422,12 @@ def step_fold(proteins, args, outdir):
 # --------------------------------------------------------------------------- #
 
 def step_predict(proteins, args, outdir):
-    log.info("Predict: mean ipTM threshold %.2f", args.threshold)
+    log.info("Predict: mean ipTM threshold %.2f; ranks 1-3; selected mean pLDDT >=60", args.threshold)
     subunits = list(range(args.min_oligomer, args.max_oligomer + 1))
     fields = (["protein_id", "header", "length", "predicted_subunits", "predicted_state",
                "max_mean_iptm", "top_multimer_subunits"]
-              + [f"mean_iptm_{n}mer" for n in subunits] + ["status"])
+              + [f"mean_iptm_{n}mer" for n in subunits]
+              + ["top_multimer_mean_plddt", "confidence_passed", "confidence_reason", "status"])
     all_results, rows = {}, []
 
     for p in proteins:
@@ -445,6 +446,8 @@ def step_predict(proteins, args, outdir):
             rows.append(row)
             continue
         all_results[p["id"]] = res
+        for n, reason in sorted(res["unscored_subunits"].items()):
+            log.warning("%s: %d-mer not scored: %s", p["id"], n, reason)
         means = res["per_subunits_mean_iptm"]
         n_scored = sum(1 for n in subunits if n in means)
         row.update({
@@ -452,6 +455,9 @@ def step_predict(proteins, args, outdir):
             "predicted_state": res["predicted_state_bin"],
             "max_mean_iptm": f"{res['max_iptm']:.4f}",
             "top_multimer_subunits": res["top_multimer_subunits"] or "",
+            "top_multimer_mean_plddt": f"{res['top_multimer_mean_plddt']:.4f}",
+            "confidence_passed": res["confidence_passed"],
+            "confidence_reason": res["confidence_reason"],
             "status": "ok" if n_scored == len(subunits) else
                       f"incomplete: {n_scored}/{len(subunits)} stoichiometries scored",
         })
@@ -584,9 +590,10 @@ def build_parser():
     pred = argparse.ArgumentParser(add_help=False)
     g = pred.add_argument_group("Predict options")
     g.add_argument("-t", "--threshold", type=float, default=0.65,
-                   help="Mean ipTM threshold below which a protein is called a monomer")
-    g.add_argument("-m", "--min-structures", type=int, default=2,
-                   help="Minimum models with an ipTM score needed per stoichiometry")
+                   help="Mean ipTM threshold for a confident multimer (selected mean pLDDT must also be >=60)")
+    g.add_argument("-m", "--min-structures", type=int, default=3, choices=[1, 2, 3],
+                   help="Minimum consecutive ranks starting at 1 (default: 3); "
+                        "1 or 2 permits a nonstandard partial-model analysis")
     g.add_argument("--extended-metrics", action="store_true",
                    help="Also run extract_metrics.py (pDockQ2, interface contacts, PAE)")
 
@@ -608,7 +615,8 @@ def build_parser():
     sub.add_parser("predict", parents=[common, stoich, pred], formatter_class=fmt,
                    help="Call oligomeric states from ipTM scores",
                    description="Call each protein's oligomeric state from the mean ipTM of each "
-                               "stoichiometry and write phlegm_predictions.tsv.")
+                               "stoichiometry using ranks 1-3 and a selected mean pLDDT >=60, "
+                               "then write phlegm_predictions.tsv.")
     sub.add_parser("run", parents=[inp, common, msa, stoich, fold, weights, pred, dry], formatter_class=fmt,
                    help="Run msa, fold and predict on one machine",
                    description="Run the whole pipeline (msa, fold, predict) on one machine.")
@@ -619,15 +627,19 @@ def build_parser():
                                    "Input is pharokka or phold output (GenBank or TSV), or a "
                                    "two-column table of "
                                    "protein ID and PHROG. Proteins without a result can be "
-                                   "folded with 'phlegm run'.")
+                                   "folded with 'phlegm run'. With protein sequences, reports "
+                                   "identity and coverage of both protein and representative. "
+                                   "These assess sequence correspondence, "
+                                   "not structural fit to the representative assembly.")
     p.add_argument("-i", "--input", required=True,
                    help="phold or pharokka GenBank (phold.gbk, pharokka.gbk; recommended, includes the "
                         "protein sequences), phold *_per_cds_predictions.tsv, pharokka "
                         "*_cds_final_merged_output.tsv, or a TSV/CSV of protein ID and PHROG")
     p.add_argument("--proteins",
                    help="FASTA of the protein sequences (e.g. pharokka's prodigal-gv.faa), for table "
-                        "input; GenBank input already contains them. Adds identity to the PHROG "
-                        "representative and writes to_fold.faa with the proteins that need "
+                        "input; GenBank input already contains them. Adds identity and coverage "
+                        "of both sequences and writes "
+                        "to_fold.faa with the proteins that need "
                         "'phlegm run'.")
     p.add_argument("--resource", default=str(phlegm_lookup.DEFAULT_RESOURCE),
                    help="Per-PHROG PHLEGM prediction table")
@@ -648,6 +660,11 @@ def parse_args(argv=None):
         ap.error(f"--db directory not found: {args.db}")
     if hasattr(args, "min_oligomer") and not 2 <= args.min_oligomer <= args.max_oligomer:
         ap.error("require 2 <= --min-oligomer <= --max-oligomer")
+    if hasattr(args, "threshold"):
+        try:
+            validate_prediction_options(args.threshold, args.min_structures)
+        except ValueError as error:
+            ap.error(str(error))
     if hasattr(args, "num_models") and hasattr(args, "min_structures") \
             and args.min_structures > args.num_models:
         ap.error("--min-structures cannot exceed --num-models")

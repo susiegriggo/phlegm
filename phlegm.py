@@ -627,15 +627,19 @@ def build_parser():
                                    "Input is pharokka or phold output (GenBank or TSV), or a "
                                    "two-column table of "
                                    "protein ID and PHROG. Proteins without a result can be "
-                                   "folded with 'phlegm run'.")
+                                   "folded with 'phlegm run'. With protein sequences, reports "
+                                   "identity and coverage of both protein and representative. "
+                                   "These assess sequence correspondence, "
+                                   "not structural fit to the representative assembly.")
     p.add_argument("-i", "--input", required=True,
                    help="phold or pharokka GenBank (phold.gbk, pharokka.gbk; recommended, includes the "
                         "protein sequences), phold *_per_cds_predictions.tsv, pharokka "
                         "*_cds_final_merged_output.tsv, or a TSV/CSV of protein ID and PHROG")
     p.add_argument("--proteins",
                    help="FASTA of the protein sequences (e.g. pharokka's prodigal-gv.faa), for table "
-                        "input; GenBank input already contains them. Adds identity to the PHROG "
-                        "representative and writes to_fold.faa with the proteins that need "
+                        "input; GenBank input already contains them. Adds identity and coverage "
+                        "of both sequences and writes "
+                        "to_fold.faa with the proteins that need "
                         "'phlegm run'.")
     p.add_argument("--resource", default=str(phlegm_lookup.DEFAULT_RESOURCE),
                    help="Per-PHROG PHLEGM prediction table")

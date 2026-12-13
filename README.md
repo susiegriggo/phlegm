@@ -71,11 +71,18 @@ Results are written to `lookup_out/phlegm_lookup.tsv`:
 | `predicted_state` / `predicted_subunits` / `max_mean_iptm` | the PHLEGM prediction for the PHROG representative |
 | `phrog_annotation`, `phrog_category` | PHROG functional annotation |
 | `protein_length_aa`, `representative_length_aa` | lengths of the protein and of the PHROG representative |
-| `identity_to_representative`, `coverage_of_protein` | local alignment identity (%) and the percentage of the protein covered (needs sequences: GenBank input or `--proteins`) |
+| `identity_to_representative` | local alignment identity (%) over residue pairs, excluding gaps and pairs containing `X` (needs sequences: GenBank input or `--proteins`) |
+| `coverage_of_protein`, `coverage_of_representative` | local alignment span as a percentage of each sequence's full length; both are needed to recognise fragments or partial matches |
 | `structure_url` | the PHLEGM structure of the representative: the predicted oligomer, or the monomer for monomer calls |
-| `note` | why a protein has no prediction, or a warning if it is only distantly related to the representative |
+| `note` | why a protein has no prediction, why a sequence comparison is unavailable, or reasons to review the representative match |
 
-A protein inherits the prediction made for its PHROG's representative, so the call is most reliable when the protein is similar to the representative. PHROGs assigned by structure (phold) can be remote homologs with low sequence identity, so treat those calls with more caution, or fold the protein itself with `phlegm run`. Proteins not in the resource can be predicted directly:
+A protein inherits the prediction made for its PHROG's representative. `max_mean_iptm` describes the representative's predicted assembly; identity and coverage describe the sequence correspondence between your protein and that representative. Lookup does not fit your protein into the assembly, calculate interface-residue conservation, or re-evaluate the original PHROG assignment. Its sequence measures are not a calibrated confidence score for transferring oligomeric state.
+
+For example, a 60-residue fragment can have 100% identity and 100% protein coverage against part of a 300-residue representative, while covering only 20% of the representative. Check coverage of **both** sequences together with identity. Coverage uses the local alignment span, which can include internal insertions. Identity and coverage are calculated with Smith-Waterman using BLOSUM62, gap opening -11 and gap extension -1. Masked residues (`X`) are excluded from identity, and the `note` column reports when they affect the comparison or when a comparison cannot be made.
+
+The existing review checks of identity <30% or protein coverage <50% are retained, and representative coverage <50% is also flagged. These are heuristic prompts for inspection, not validated cutoffs for PHROG assignment or oligomeric-state transfer. A missing warning does not establish that an assembly is appropriate for your protein. PHROGs assigned by structure (phold) can be remote homologs with low sequence identity. For a borderline PHROG assignment, also inspect the original annotation evidence; if necessary, fold your protein itself with `phlegm run`.
+
+The transferred state, ipTM and `status=predicted` are retained when a sequence match needs review. `to_fold.faa` contains proteins without a resource prediction, so add any matched proteins you choose to model separately. Proteins not in the resource can be predicted directly:
 
 ```bash
 phlegm run -i lookup_out/to_fold.faa -o phlegm_out
